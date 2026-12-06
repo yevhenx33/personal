@@ -1,0 +1,241 @@
+.personal-site {
+  --section-spacing: 33px;
+  min-height: 100vh;
+  background: #faf8f3;
+  color: #282724;
+  color-scheme: light;
+  font: 400 1rem/1.65 "Space Grotesk", system-ui, sans-serif;
+}
+
+.personal-column {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  width: min(100% - 3rem, 46rem);
+  margin-inline: auto;
+  padding-block: var(--section-spacing);
+}
+
+.personal-header {
+  padding-bottom: var(--section-spacing);
+  border-bottom: 1px solid #dcd7ce;
+}
+
+.personal-paper-main {
+  align-self: flex-start;
+  margin-top: 0.75rem;
+  font-size: 0.875rem;
+}
+
+.personal-site h1,
+.personal-site h2 {
+  font-family: Georgia, serif;
+  font-weight: normal;
+  line-height: 1.12;
+}
+
+.personal-site h1 {
+  font-size: 50px;
+  letter-spacing: -0.055em;
+}
+
+.personal-site h2 {
+  margin-bottom: 1.125rem;
+  font-size: 1.75rem;
+  letter-spacing: -0.025em;
+}
+
+.personal-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  font-size: 0.875rem;
+}
+
+.personal-content {
+  display: grid;
+  gap: var(--section-spacing);
+  padding-block: var(--section-spacing);
+}
+
+.personal-intro {
+  display: grid;
+  align-items: start;
+  gap: clamp(1rem, 3.5vw, 2rem);
+}
+
+.personal-intro p + p {
+  margin-top: 0.875rem;
+}
+
+.personal-intro img {
+  width: 7rem;
+  height: auto;
+}
+
+.personal-projects {
+  display: grid;
+  gap: 0.85rem;
+}
+
+.personal-projects > div {
+  display: grid;
+  grid-template-columns: 4.25rem minmax(0, 1fr);
+  column-gap: 0.75rem;
+  align-items: baseline;
+}
+
+.personal-projects dt {
+  font-weight: 500;
+}
+
+.personal-archive {
+  display: grid;
+  gap: 0.125rem;
+  line-height: 1.5;
+}
+
+.personal-archive li {
+  display: grid;
+  grid-template-columns: 2.5rem minmax(0, 1fr);
+  column-gap: 0.625rem;
+  align-items: baseline;
+}
+
+.personal-archive li.personal-year-start:not(:first-child) {
+  margin-top: 0.375rem;
+}
+
+.personal-archive li > a {
+  grid-column: 2;
+}
+
+.personal-archive time {
+  color: #68635b;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.personal-site a {
+  color: #315779;
+  text-decoration: underline;
+  text-decoration-color: #9cabb7;
+  text-underline-offset: 0.18em;
+}
+
+.personal-site a:hover {
+  text-decoration-color: currentColor;
+}
+
+.personal-site .personal-paper-main {
+  text-decoration: none;
+}
+
+.personal-site .personal-paper-main:hover {
+  text-decoration: underline;
+}
+
+.personal-site a:focus-visible {
+  outline: 2px solid #315779;
+  outline-offset: 4px;
+}
+
+.personal-footer {
+  margin-top: auto;
+  padding-top: var(--section-spacing);
+  border-top: 1px solid #dcd7ce;
+}
+
+@media (width >= 49rem) {
+  .personal-intro {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 16px;
+  }
+
+  .personal-intro > div {
+    /* Keep text wrapping independent of the measured portrait height. */
+    flex: 0 0 min(100%, 29rem);
+  }
+
+  .personal-intro img {
+    width: auto;
+    height: var(--portrait-height, 16rem);
+    object-fit: contain;
+  }
+}
+
+@media (max-width: 34rem) {
+  .personal-site h1 {
+    font-size: 33px;
+  }
+}
+
+.personal-paper-body {
+  min-width: 0;
+  margin-top: var(--section-spacing);
+  overflow-wrap: anywhere;
+}
+
+.personal-paper-body > * + * {
+  margin-top: 1rem;
+}
+
+.personal-paper-body h2 {
+  margin-block: 2rem 0.75rem;
+}
+
+.personal-paper-body > :first-child {
+  margin-top: 0;
+}
+
+.personal-paper-body h3 {
+  margin-top: 1.5rem;
+  font-size: 1.125rem;
+  font-weight: 600;
+}
+
+.personal-paper-body ul,
+.personal-paper-body ol {
+  padding-inline-start: 1.5rem;
+}
+
+.personal-paper-body ul {
+  list-style: disc;
+}
+
+.personal-paper-body ol {
+  list-style: decimal;
+}
+
+.personal-paper-body ol[type="a"] {
+  list-style: lower-alpha;
+}
+
+.personal-paper-body li + li {
+  margin-top: 0.35rem;
+}
+
+.personal-paper-body img {
+  max-width: 100%;
+  height: auto;
+  margin-inline: auto;
+}
+
+.personal-paper-body figcaption {
+  margin-top: 0.5rem;
+  text-align: center;
+  font-size: 0.875rem;
+  color: #68635b;
+}
+
+.paper-table,
+.paper-equation {
+  overflow-x: auto;
+}
+
+.paper-table td {
+  padding: 0.35rem 0.625rem;
+  border: 1px solid #dcd7ce;
+  vertical-align: top;
+}

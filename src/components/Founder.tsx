@@ -8,6 +8,19 @@ export default function Founder() {
   const bioRef = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
+    const clearLegacySectionLink = () => {
+      const { pathname, search, hash } = window.location;
+      if (pathname === "/" && (hash === "#work" || hash === "#writing")) {
+        window.history.replaceState(window.history.state, "", pathname + search);
+      }
+    };
+
+    clearLegacySectionLink();
+    window.addEventListener("hashchange", clearLegacySectionLink);
+    return () => window.removeEventListener("hashchange", clearLegacySectionLink);
+  }, []);
+
+  useLayoutEffect(() => {
     const intro = introRef.current;
     const bio = bioRef.current;
     if (!intro || !bio) return;
@@ -40,7 +53,7 @@ export default function Founder() {
             </div>
           </section>
 
-          <section id="work" aria-labelledby="work-heading">
+          <section aria-labelledby="work-heading">
             <h2 id="work-heading">Selected work</h2>
             <dl className="personal-projects">
               <div>
@@ -54,7 +67,7 @@ export default function Founder() {
             </dl>
           </section>
 
-          <section id="writing" aria-labelledby="writing-heading">
+          <section aria-labelledby="writing-heading">
             <h2 id="writing-heading">Writing</h2>
             <ul className="personal-archive">
               {listedPublications.map(({ date, title, url }, index) => {

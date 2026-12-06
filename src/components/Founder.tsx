@@ -44,11 +44,11 @@ export default function Founder() {
 
         <main className="personal-content">
           <section ref={introRef} className="personal-intro" aria-label="About Yevhen">
-            <img src={portrait} width="1892" height="1944" alt="Yevhen’s profile image" />
+            <img src={portrait} width="1199" height="1312" alt="Yevhen’s profile image" />
             <div ref={bioRef}>
               <p>I design and build DeFi protocols.</p>
-              <p>I’m currently building <a href="https://rld.fi/">RLD</a>, an Open Data Node for on-chain finance: free historical and live data, stress simulation and exposure tracing.</p>
-              <p>I’m obsessed with data, latency optimization and on-chain mechanism design.</p>
+              <p>Core focus: data engineering, latency optimization and on-chain mechanism design.</p>
+              <p>Currently building <a href="https://rld.fi/">RLD</a>, an Open Data Node with free historical and live data, stress simulation and risk propagation tracing.</p>
               <p>Outside work, I’m interested in Jungian psychology, philosophy and specialty coffee.</p>
             </div>
           </section>

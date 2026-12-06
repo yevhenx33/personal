@@ -1,0 +1,687 @@
+<h2>Abstract</h2>
+<p>This paper presents a synchronized system of the pool-based spot and perpetual<br />futures DEX with built-in dynamic LP hedging and MEV protection.</p>
+<h2>Background</h2>
+<h3><b>DEX evolution</b></h3>
+<p>Since the introduction of the “xyk” model pioneered by <a href="https://uniswap.org/whitepaper.pdf">Uniswap V1/V2</a>, the on-chain liquidity market structure has significantly evolved. While groundbreaking, the monolithic approach of constant product AMM had limitations, such as high slippage and inefficient liquidity usage. As the space matured, new DEX architectures emerged, tailored to specific use cases, such as the <a href="https://berkeley-defi.github.io/assets/material/StableSwap.pdf">Stableswap</a> invariant from Curve Finance, the <a href="https://0x.org/docs/">Request-for-Quote (RFQ)</a> system from 0x, <a href="https://docs.cow.fi/cow-protocol/concepts/introduction/batch-auctions">batch auctions</a> from CoWSwap, and the <a href="https://uniswap.org/whitepaper-v3.pdf">concentrated liquidity model</a> of Uniswap V3. Each closes its own unique market needs by improving liquidity providers&#39; user experience in terms of flexibility and/or capital efficiency.</p>
+<figure><img src="/writing/pdlp/dex-evolution.png" width="1536" height="803" alt="Evolution of decentralized exchanges" loading="lazy"></figure><p>These advancements mirror the evolution of blockchain technology itself. As Ethereum was the first to separate consensus and application logic, enabling developers to create dApps without building their own blockchains but instead leveraging a shared security model, the latest DEX models began to separate liquidity provision from clearing and settlement. In this regard, Uniswap V3 custom liquidity ranges provide LPs greater flexibility in terms of expressing their portfolio preferences and boosting capital efficiency while still receiving shared trade flow from aggregated liquidity curves.</p>
+<p>Similarly, as Ethereum moved to a modular scalability approach by separating execution and settlement/validation via applying rollups + data availability layer model, we are witnessing further trends of externalizing management from financial infrastructure in both DEXes and <a href="https://x.com/PaulFrambot/status/1745462770462818660">lending markets</a> architectural landscapes. Namely, the Coincidence-of-Wants (CoWS) mechanism from CoW Swap and the emergence of intent-centric architectures like <a href="https://docs.cow.fi/cow-protocol/concepts/order-types/cow-hooks">CoW Protocol intents/hooks</a> and <a href="https://docs.uniswap.org/contracts/v4/overview">Uniswap V4 hooks</a> in the decentralized exchanges DeFi segment.</p>
+<figure><img src="/writing/pdlp/application-specific-lending.png" width="1251" height="1050" alt="Application-specific lending diagram" loading="lazy"></figure><p>This approach enables LPs to express their preferences and requirements through intents, which can include parameters like price, size, and customized trading strategies via conditional orders. The routing problem is being outsourced to external parties - a network of solvers or fillers who compete to satisfy these intents by sourcing liquidity for optimal order execution. This separation allows LPs to focus on defining their desired trading strategies and risk profiles without restrictions to follow any specific rules, such as Uniswap V3 invariant curve, enabling ultimate flexibility in adapting strategies and algorithms to constantly evolving market conditions. While inclusion into a competitive solvers network ensures preserving trade flow by tapping into the liquidity and user base of established meta-aggregators.</p>
+<h3><b>Application-specific lending</b></h3>
+<p>At the same time, we witness the growing popularity of the new class of decentralized derivatives exchanges powered by the pool-based architecture. Namely, <a href="https://app.gmx.io/#/trade">GMX’s</a> GM pools, <a href="https://jup.ag/">Jupiter’s</a> JLP, and <a href="https://app.hyperliquid.xyz/trade">Hyperliquid’s</a> HLP products are powered by the perpetual demand lending pools (PDLPs) that lend pool assets to perpetual traders. Where users who want passive yield deposit multiple assets into the ETF-like weighted pool and their assets are lent out to collateralize perp positions.</p>
+<p>For example, a trader opens up a 5x leveraged long position by providing 1x collateral and the pool lends out the remaining 4x.</p>
+<p>The loan is closed when either:</p>
+<ol>
+<li>A trader pays back accrued fees and returns their collateral</li>
+<li>A trader is liquidated, returning the pool’s assets back</li>
+</ol>
+<p>Unlike other DeFi lending protocols, there is no liquidation bonus and the collateral just goes back to the pool. This is an important difference and when assets don’t leave the pool, lending protocol knows where the borrowed assets are and can reclaim the exact amount that was lent out upon liquidation (application-specific lending).</p>
+<p>Powered by the Target Weight Mechanism (TWM), this nature is similar to the CFMMs, but as assets don’t leave the pool, the only moving part is oracle-based prices that affect portfolio weight distribution. This construction is much easier to hedge compared to the CFMMs, as amounts don’t change and we only need to hedge the delta of the underlying assets.</p>
+<p>As a result of new <a href="https://app.drift.trade/vaults/strategy-vaults">passive yield vaults</a> quickly emerged that provide liquidity for the <a href="https://jup.ag/perps-earn">JLP</a> pool and dynamically hedge it with perpetual futures on external exchanges, such as <a href="http://app.drift.trade/">Drift</a>.</p>
+<p>Another notable example of an application-specific lending protocol is <a href="http://panoptic.xyz/">Panoptic</a>. The protocol applies the same application-specific lending theme to Uniswap V3 LP tokens. The core idea is that <a href="https://arxiv.org/pdf/2204.14232">a concentrated range position resembles a short put option</a>, and by lending that LP token to an options buyer, Panoptic effectively converts passive range liquidity into convex option-like pay-offs for long speculators.</p>
+<p>Recently, <a href="https://arxiv.org/abs/2502.06028">Chitra et al. (2025)</a> provided the first structural model of perpetual-demand lending pools. Their analysis:</p>
+<ol>
+<li>Formalizes the Target-Weight Mechanism that keeps the pool’s asset mix close to predetermined weights</li>
+<li>Characterizes the arbitrage loop that restores those weights whenever oracle prices move</li>
+<li>Derives the equilibrium funding-rate curve that balances trader demand with pool utilization</li>
+<li>Produces a closed-form mean-variance hedge that maximizes the pool’s Sharpe ratio.</li>
+</ol>
+<p>Building on those results, the <b>optimal hedge</b> for a pool that lends out an asset vector <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>l</mi></mrow><annotation encoding="application/x-tex">l</annotation></semantics></math></span> and faces price covariance <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi mathvariant="normal">Σ</mi></mrow><annotation encoding="application/x-tex">Σ</annotation></semantics></math></span> is:</p>
+<div class="paper-equation"><span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><msup><mi>π</mi><mo>∗</mo></msup><mo>=</mo><mfrac><mi>f</mi><mi>γ</mi></mfrac><msup><mi mathvariant="normal">Σ</mi><mrow><mo>−</mo><mn>1</mn></mrow></msup><mi>l</mi><mo>−</mo><mi mathvariant="normal">Δ</mi></mrow><annotation encoding="application/x-tex">\pi^* = \frac{f}{\gamma} \Sigma ^{-1}l - \Delta</annotation></semantics></math></span></div><p>where</p>
+<ul>
+<li><span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>f</mi></mrow><annotation encoding="application/x-tex">f</annotation></semantics></math></span> – the (annualized) fee rate earned on the lent inventory (funding rate),</li>
+<li><span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>γ</mi></mrow><annotation encoding="application/x-tex">\gamma</annotation></semantics></math></span> – the vault’s risk-tolerance slider,</li>
+<li><span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi mathvariant="normal">Δ</mi></mrow><annotation encoding="application/x-tex">\Delta</annotation></semantics></math></span> – the pool’s post-trade delta, i.e. the spot exposure that remains after the Target-Weight swap.</li>
+</ul>
+<p>The first term sizes a short that monetizes the fee stream while capping variance; the second neutralizes the pool’s raw long.  Chitra et al. show that as long as</p>
+<div class="paper-equation"><span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>f</mi><mi>l</mi><mo>≥</mo><mi>γ</mi><msub><mi>λ</mi><mrow><mi>m</mi><mi>a</mi><mi>x</mi></mrow></msub><mo stretchy="false">(</mo><mi mathvariant="normal">Σ</mi><mo stretchy="false">)</mo><mi mathvariant="normal">Δ</mi></mrow><annotation encoding="application/x-tex">fl\geq\gamma \lambda_{max}(\Sigma) \Delta</annotation></semantics></math></span></div><p>adding <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>π</mi><mo lspace="0em" rspace="0em">⋆</mo></msup></mrow><annotation encoding="application/x-tex">\pi^{\star}</annotation></semantics></math></span> can only improve the pool’s Sharpe ratio and never increase its volatility by more than a factor of four.</p>
+<p>For a pool that lends only WETH and keeps the remainder in USDC, the covariance<br />matrix collapses to a single variance term <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msubsup><mi>σ</mi><mrow><mi>W</mi><mi>E</mi><mi>T</mi><mi>H</mi></mrow><mn>2</mn></msubsup></mrow><annotation encoding="application/x-tex">\sigma^2_{WETH}</annotation></semantics></math></span>:</p>
+<div class="paper-equation"><span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><msup><mi>π</mi><mo>∗</mo></msup><mo>=</mo><mfrac><mi>f</mi><mi>γ</mi></mfrac><mfrac><mi>l</mi><msubsup><mi>σ</mi><mrow><mi>W</mi><mi>E</mi><mi>T</mi><mi>H</mi></mrow><mn>2</mn></msubsup></mfrac><mo>−</mo><msub><mi>R</mi><mrow><mi>W</mi><mi>E</mi><mi>T</mi><mi>H</mi></mrow></msub></mrow><annotation encoding="application/x-tex">\pi^*=\frac{f}{\gamma}\frac{l}{\sigma^2_{WETH}}-R_{WETH}</annotation></semantics></math></span></div><ul>
+<li><span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>l</mi></mrow><annotation encoding="application/x-tex">l</annotation></semantics></math></span> - WETH currently on loan</li>
+<li><span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>R</mi><mrow><mi>W</mi><mi>E</mi><mi>T</mi><mi>H</mi></mrow></msub></mrow><annotation encoding="application/x-tex">R_{WETH}</annotation></semantics></math></span> - pool inventory after the user-facing swap/deposit/withdraw</li>
+<li><span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>f</mi></mrow><annotation encoding="application/x-tex">f</annotation></semantics></math></span> - fee rate quoted by the lending module (annual funding rate)</li>
+<li><span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>σ</mi><mn>2</mn></msup></mrow><annotation encoding="application/x-tex">\sigma^2</annotation></semantics></math></span> - rolling variance of daily WETH returns (EWMA)</li>
+<li><span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>γ</mi></mrow><annotation encoding="application/x-tex">\gamma</annotation></semantics></math></span> - risk-tolerance slider (clipped to the Sharpe-safe ceiling <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>γ</mi><mrow><mi>m</mi><mi>a</mi><mi>x</mi></mrow></msub><mo>=</mo><mfrac><mrow><mi>f</mi><mi>l</mi></mrow><mrow><msup><mi>σ</mi><mn>2</mn></msup><msub><mi>R</mi><mrow><mi>W</mi><mi>E</mi><mi>T</mi><mi>H</mi></mrow></msub></mrow></mfrac></mrow><annotation encoding="application/x-tex">\gamma_{max} = \frac{fl}{\sigma^2 R_{WETH}}</annotation></semantics></math></span>)</li>
+</ul>
+<p>The pool is perfectly delta-neutral when <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>π</mi><mo>∗</mo></msup><mo>=</mo><mo>−</mo><msub><mi>R</mi><mrow><mi>W</mi><mi>E</mi><mi>T</mi><mi>H</mi></mrow></msub></mrow><annotation encoding="application/x-tex">\pi^* = -R_{WETH}</annotation></semantics></math></span> (set <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>γ</mi><mo>=</mo><msub><mi>γ</mi><mrow><mi>m</mi><mi>a</mi><mi>x</mi></mrow></msub></mrow><annotation encoding="application/x-tex">\gamma = \gamma_{max}</annotation></semantics></math></span>), smaller <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>γ</mi></mrow><annotation encoding="application/x-tex">\gamma</annotation></semantics></math></span> lets it run a measured long to harvest more carry.</p>
+<p>These closed-form expressions remove the need for iterative inventory management and make on-chain, block-by-block hedging feasible. Based on these findings, we will construct our perpetual demand lending pool with a built-in LP hedging powered by Euler lending protocol and Uniswap V4 hooks.</p>
+<h2>Mechanism Design</h2>
+<h3>Design Objective</h3>
+<p>Create an on-chain mechanism of the pool-based perpetual futures exchange that:</p>
+<ol>
+<li><p>Enables leveraged trading.</p>
+</li>
+<li><p>Optimized for the efficient Uniswap LP hedging - accept collateral in USDC and quote assets (BTC, ETH, etc) for both long and short positions*.</p>
+</li>
+<li><p>Maintain target PDLP portfolio value distribution.</p>
+</li>
+<li><p>Implement atomic hedge inside every pool-mutating transaction, such as pool   <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>P</mi><mi>o</mi><mi>o</mi><mi>l</mi><mo stretchy="false">(</mo><mi>R</mi><mo separator="true">,</mo><mi>l</mi><mo stretchy="false">)</mo><mo>+</mo><mi>H</mi><mi>e</mi><mi>d</mi><mi>g</mi><mi>e</mi><mo stretchy="false">(</mo><mi>π</mi><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">Pool (R, l) + Hedge (\pi)</annotation></semantics></math></span> has constant delta <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi mathvariant="normal">∣</mi><mi mathvariant="normal">∂</mi><mi>V</mi><mi mathvariant="normal">/</mi><mi mathvariant="normal">∂</mi><mi>P</mi><mi mathvariant="normal">∣</mi></mrow><annotation encoding="application/x-tex">|\partial V / \partial P|</annotation></semantics></math></span></p>
+</li>
+<li><p>Preserves MEV resistance - the hedge must be settled (or the tx is reverted) before the block is final.</p>
+</li>
+<li><p>Keeps Sharpe floor intact <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>f</mi><mi>l</mi><mo>≥</mo><mi>γ</mi><msup><mi>σ</mi><mn>2</mn></msup><mi>R</mi></mrow><annotation encoding="application/x-tex">fl \geq \gamma \sigma^2 R</annotation></semantics></math></span></p>
+</li>
+</ol><p>*On the upside Uniswap LPs receive USDC from USDC → ETH swaps and on the downside ETH from ETH → USDC swaps.</p>
+<h3>
+Built-in PDLP hedging
+</h3><p>To achieve built-in PDLP dynamic hedging we will use looping on Euler lending protocol. This way, instead of using external derivatives CEX/DEX venues, we will employ the same EVM state for higher capital-efficiency and atomicity.</p>
+<p>Where the flow will be the following:</p>
+<ol>
+<li>Split initial USDC portfolio into 2 parts:<ol>
+<li>USDC:  <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>t</mi><mi>o</mi><mi>t</mi><mi>a</mi><mi>l</mi><mi>C</mi><mi>o</mi><mi>l</mi><mi>l</mi><mi>a</mi><mi>t</mi><mi>e</mi><mi>r</mi><mi>a</mi><mi>l</mi><mi>U</mi><mi>S</mi><mi>D</mi><mi>C</mi><mo>=</mo><mi>w</mi><mo>⋅</mo><mi>V</mi></mrow><annotation encoding="application/x-tex">totalCollateralUSDC = w\cdot V</annotation></semantics></math></span></li>
+<li>ETH: <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>t</mi><mi>o</mi><mi>t</mi><mi>a</mi><mi>l</mi><mi>C</mi><mi>o</mi><mi>l</mi><mi>l</mi><mi>a</mi><mi>t</mi><mi>e</mi><mi>r</mi><mi>a</mi><mi>l</mi><mi>E</mi><mi>T</mi><mi>H</mi><mo>=</mo><mo stretchy="false">(</mo><mn>1</mn><mo>−</mo><mi>w</mi><mo stretchy="false">)</mo><mfrac><mi>V</mi><mi>P</mi></mfrac></mrow><annotation encoding="application/x-tex">totalCollateralETH = (1-w)\frac{V}{P}</annotation></semantics></math></span>, where <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>P</mi></mrow><annotation encoding="application/x-tex">P</annotation></semantics></math></span> is the ETH/USDC price</li>
+</ol>
+</li>
+<li>Supply both of them as collateral on Euler lending protocol</li>
+<li>Take a debt <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>d</mi><mi>e</mi><mi>b</mi><mi>t</mi><mi>E</mi><mi>T</mi><mi>H</mi><mo>=</mo><mi>k</mi><mo>⋅</mo><mi>t</mi><mi>o</mi><mi>t</mi><mi>a</mi><mi>l</mi><mi>C</mi><mi>o</mi><mi>l</mi><mi>l</mi><mi>a</mi><mi>t</mi><mi>e</mi><mi>r</mi><mi>a</mi><mi>l</mi><mi>E</mi><mi>T</mi><mi>H</mi></mrow><annotation encoding="application/x-tex">debtETH = k \cdot totalCollateralETH</annotation></semantics></math></span></li>
+<li>Swap <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>d</mi><mo>⋅</mo><mi>d</mi><mi>e</mi><mi>b</mi><mi>t</mi><mi>E</mi><mi>T</mi><mi>H</mi><mo>⋅</mo><mi>P</mi></mrow><annotation encoding="application/x-tex">d\cdot debtETH \cdot P</annotation></semantics></math></span> and add to the <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>t</mi><mi>o</mi><mi>t</mi><mi>a</mi><mi>l</mi><mi>C</mi><mi>o</mi><mi>l</mi><mi>l</mi><mi>a</mi><mi>t</mi><mi>e</mi><mi>r</mi><mi>a</mi><mi>l</mi><mi>U</mi><mi>S</mi><mi>D</mi><mi>C</mi></mrow><annotation encoding="application/x-tex">totalCollateralUSDC</annotation></semantics></math></span></li>
+<li>Supply <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false">(</mo><mn>1</mn><mo>−</mo><mi>d</mi><mo stretchy="false">)</mo><mo>⋅</mo><mi>d</mi><mi>e</mi><mi>b</mi><mi>t</mi><mi>E</mi><mi>T</mi><mi>H</mi></mrow><annotation encoding="application/x-tex">(1-d)\cdot debtETH</annotation></semantics></math></span> into the <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>t</mi><mi>o</mi><mi>t</mi><mi>a</mi><mi>l</mi><mi>C</mi><mi>o</mi><mi>l</mi><mi>l</mi><mi>a</mi><mi>t</mi><mi>e</mi><mi>r</mi><mi>a</mi><mi>l</mi><mi>E</mi><mi>T</mi><mi>H</mi></mrow><annotation encoding="application/x-tex">totalCollateralETH</annotation></semantics></math></span></li>
+</ol>
+<p>Effectively creating a leveraged long position with the portfolio value:<span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mfrac><mrow></mrow><mrow></mrow></mfrac></mrow><annotation encoding="application/x-tex">\frac{}{}</annotation></semantics></math></span></p>
+<div class="paper-equation"><span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>V</mi><mo>=</mo><mi>t</mi><mi>o</mi><mi>t</mi><mi>a</mi><mi>l</mi><mi>C</mi><mi>o</mi><mi>l</mi><mi>l</mi><mi>a</mi><mi>t</mi><mi>e</mi><mi>r</mi><mi>a</mi><mi>l</mi><mi>U</mi><mi>S</mi><mi>D</mi><mi>C</mi><mo>+</mo><mo stretchy="false">(</mo><mi>t</mi><mi>o</mi><mi>t</mi><mi>a</mi><mi>l</mi><mi>C</mi><mi>o</mi><mi>l</mi><mi>l</mi><mi>a</mi><mi>t</mi><mi>e</mi><mi>r</mi><mi>a</mi><mi>l</mi><mi>E</mi><mi>T</mi><mi>H</mi><mo>−</mo><mi>d</mi><mi>e</mi><mi>b</mi><mi>t</mi><mi>E</mi><mi>T</mi><mi>H</mi><mo stretchy="false">)</mo><mo>⋅</mo><mi>P</mi></mrow><annotation encoding="application/x-tex">V = totalCollateralUSDC + (totalCollateralETH - debtETH) \cdot P</annotation></semantics></math></span></div><p>With the parameters <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>w</mi><mo>=</mo><mn>0.5</mn><mo separator="true">,</mo><mi>k</mi><mo>=</mo><mn>1</mn><mo separator="true">,</mo><mi>d</mi><mo>=</mo><mn>0.5</mn></mrow><annotation encoding="application/x-tex">w=0.5, k=1, d=0.5</annotation></semantics></math></span> - the initial LTV will be at 33.3%.</p>
+<figure><img src="/writing/pdlp/internal-price.png" width="1005" height="625" alt="Internal price chart" loading="lazy"></figure><p>As the underlying asset price change, our <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>t</mi><mi>o</mi><mi>t</mi><mi>a</mi><mi>l</mi><mi>C</mi><mi>o</mi><mi>l</mi><mi>l</mi><mi>a</mi><mi>t</mi><mi>e</mi><mi>r</mi><mi>a</mi><mi>l</mi><mi>U</mi><mi>S</mi><mi>D</mi><mi>C</mi></mrow><annotation encoding="application/x-tex">totalCollateralUSDC</annotation></semantics></math></span> will remain the same but we will adjust our <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>d</mi><mi>e</mi><mi>b</mi><mi>t</mi><mi>E</mi><mi>T</mi><mi>H</mi></mrow><annotation encoding="application/x-tex">debtETH</annotation></semantics></math></span> to preserve the constant delta of our portfolio by keeping <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>t</mi><mi>o</mi><mi>t</mi><mi>a</mi><mi>l</mi><mi>C</mi><mi>o</mi><mi>l</mi><mi>l</mi><mi>a</mi><mi>t</mi><mi>e</mi><mi>r</mi><mi>a</mi><mi>l</mi><mi>E</mi><mi>T</mi><mi>H</mi><mo>−</mo><mi>d</mi><mi>e</mi><mi>b</mi><mi>t</mi><mi>E</mi><mi>T</mi><mi>H</mi></mrow><annotation encoding="application/x-tex">totalCollateralETH-debtETH</annotation></semantics></math></span> constant.</p>
+<p>In our configuration, the Target Weight Mechanism will target the equal PDLP portfolio distribution between ETH and USDC reserves, such as</p>
+<div class="paper-equation"><span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>t</mi><mi>o</mi><mi>t</mi><mi>a</mi><mi>l</mi><mi>C</mi><mi>o</mi><mi>l</mi><mi>l</mi><mi>a</mi><mi>t</mi><mi>e</mi><mi>r</mi><mi>a</mi><mi>l</mi><mi>E</mi><mi>T</mi><msub><mi>H</mi><mrow><mi>t</mi><mo>+</mo><mn>1</mn></mrow></msub><mo>=</mo><mfrac><mrow><mi>t</mi><mi>o</mi><mi>t</mi><mi>a</mi><mi>l</mi><mi>C</mi><mi>o</mi><mi>l</mi><mi>l</mi><mi>a</mi><mi>t</mi><mi>e</mi><mi>r</mi><mi>a</mi><mi>l</mi><mi>U</mi><mi>S</mi><mi>D</mi><mi>C</mi></mrow><msub><mi>P</mi><mrow><mi>t</mi><mo>+</mo><mn>1</mn></mrow></msub></mfrac></mrow><annotation encoding="application/x-tex">totalCollateralETH_{t+1} = \frac{totalCollateralUSDC}{P_{t+1}}</annotation></semantics></math></span></div><p>To achieve this, we will gradually adjust our collateral/debt state:</p>
+<div class="paper-table"><table>
+<colgroup>
+<col width="75" />
+<col width="103" />
+<col />
+<col />
+<col width="102" />
+</colgroup>
+<tr>
+<td>
+<b>Price</b>
+</td>
+<td>
+<b>LTV, %</b>
+</td>
+<td>
+<b>totalCollateralUSDC</b>
+</td>
+<td>
+<b>totalCollateralETH</b>
+</td>
+<td>
+<b>debtETH</b>
+</td>
+</tr>
+<tr>
+<td>
+Up ↑
+</td>
+<td>
+Decreases ↓
+</td>
+<td>
+constant
+</td>
+<td>
+decreases ↓
+</td>
+<td>
+decreases ↓
+</td>
+</tr>
+<tr>
+<td>
+Down ↓
+</td>
+<td>
+Increases ↑
+</td>
+<td>
+constant
+</td>
+<td>
+increases ↑
+</td>
+<td>
+increases ↑
+</td>
+</tr>
+</table></div><p>As for trading and position management, because of the PDLP as a leveraged long position with a constant delta - we will apply momentum-based approach rather than typical mean-reversion approach when PDLP open an opposite position.</p>
+<div class="paper-table"><table>
+<tr>
+<td>
+<b>Action</b>
+</td>
+<td>
+<b>debtETH</b>
+</td>
+<td>
+<b>totalCollateralETH</b>
+</td>
+<td>
+<b>LTV</b>
+</td>
+</tr>
+<tr>
+<td>
+Long
+</td>
+<td>
+Up ↑
+</td>
+<td>
+Up ↑
+</td>
+<td>
+Up ↑
+</td>
+</tr>
+<tr>
+<td>
+Short
+</td>
+<td>
+Down ↓
+</td>
+<td>
+Down ↓
+</td>
+<td>
+Down ↓
+</td>
+</tr>
+</table></div><p>In our case, new long position will increase our ETH exposure and debt, thus pushing LTV higher (which goes down on the upside). While with the short positions - we will repay our ETH debt pushing LTV down to reduce our liquidation risk on the downside. Targeting this way constant LTV ratio to minimize liquidation risk by applying funding rate mechanism.</p>
+<p><b>Long position:</b></p>
+<ol start="0">
+<li>Ping the latest oracle update</li>
+<li>Open<ol>
+<li>Accept USDC collateral</li>
+<li>Increase <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>d</mi><mi>e</mi><mi>b</mi><mi>t</mi><mi>E</mi><mi>T</mi><mi>H</mi></mrow><annotation encoding="application/x-tex">debtETH</annotation></semantics></math></span> by <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mfrac><mrow><mi>c</mi><mi>o</mi><mi>l</mi><mi>l</mi><mi>a</mi><mi>t</mi><mi>e</mi><mi>r</mi><mi>a</mi><mi>l</mi><mi>U</mi><mi>S</mi><mi>D</mi><mi>C</mi><mo>⋅</mo><mi>l</mi><mi>e</mi><mi>v</mi><mi>e</mi><mi>r</mi><mi>a</mi><mi>g</mi><mi>e</mi></mrow><msub><mi>P</mi><mrow><mi>A</mi><mi>M</mi><mi>M</mi></mrow></msub></mfrac></mrow><annotation encoding="application/x-tex">\frac{collateralUSDC \cdot leverage}{P_{AMM}}</annotation></semantics></math></span></li>
+<li>Move newly issued debt to the ETH balance.</li>
+</ol>
+</li>
+<li>Close<ol>
+<li>Repay <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>d</mi><mi>e</mi><mi>b</mi><mi>t</mi><mi>E</mi><mi>T</mi><mi>H</mi></mrow><annotation encoding="application/x-tex">debtETH</annotation></semantics></math></span> with the <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>t</mi><mi>o</mi><mi>t</mi><mi>a</mi><mi>l</mi><mi>C</mi><mi>o</mi><mi>l</mi><mi>l</mi><mi>a</mi><mi>t</mi><mi>e</mi><mi>r</mi><mi>a</mi><mi>l</mi><mi>E</mi><mi>T</mi><mi>H</mi></mrow><annotation encoding="application/x-tex">totalCollateralETH</annotation></semantics></math></span></li>
+<li>Settle USDC PnL with the user.</li>
+</ol>
+</li>
+</ol>
+<p><b>Short position:</b></p>
+<ol start="0">
+<li>Ping the latest oracle update</li>
+<li>Open<ol>
+<li>Accept USDC collateral</li>
+<li>Repay ETH debt by the <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mfrac><mrow><mi>c</mi><mi>o</mi><mi>l</mi><mi>l</mi><mi>a</mi><mi>t</mi><mi>e</mi><mi>r</mi><mi>a</mi><mi>l</mi><mi>U</mi><mi>S</mi><mi>D</mi><mi>C</mi><mo>⋅</mo><mi>l</mi><mi>e</mi><mi>v</mi><mi>e</mi><mi>r</mi><mi>a</mi><mi>g</mi><mi>e</mi></mrow><msub><mi>P</mi><mrow><mi>A</mi><mi>M</mi><mi>M</mi></mrow></msub></mfrac></mrow><annotation encoding="application/x-tex">\frac{collateralUSDC \cdot leverage}{P_{AMM}}</annotation></semantics></math></span> by using our <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>t</mi><mi>o</mi><mi>t</mi><mi>a</mi><mi>l</mi><mi>C</mi><mi>o</mi><mi>l</mi><mi>l</mi><mi>a</mi><mi>t</mi><mi>e</mi><mi>r</mi><mi>a</mi><mi>l</mi><mi>E</mi><mi>T</mi><mi>H</mi></mrow><annotation encoding="application/x-tex">totalCollateralETH</annotation></semantics></math></span> funds.</li>
+</ol>
+</li>
+<li>Close<ol>
+<li><p>Increase <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>d</mi><mi>e</mi><mi>b</mi><mi>t</mi><mi>E</mi><mi>T</mi><mi>H</mi></mrow><annotation encoding="application/x-tex">debtETH</annotation></semantics></math></span> with the <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>t</mi><mi>o</mi><mi>t</mi><mi>a</mi><mi>l</mi><mi>C</mi><mi>o</mi><mi>l</mi><mi>l</mi><mi>a</mi><mi>t</mi><mi>e</mi><mi>r</mi><mi>a</mi><mi>l</mi><mi>E</mi><mi>T</mi><mi>H</mi></mrow><annotation encoding="application/x-tex">totalCollateralETH</annotation></semantics></math></span> funds.</p></li>
+</ol>
+</li>
+   <li><p>Settle USDC PnL with the user.</p>
+</li>
+   </ol><h3>Internal Price</h3>
+<p>The internal trade price <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>P</mi><mrow><mi>A</mi><mi>M</mi><mi>M</mi></mrow></msub></mrow><annotation encoding="application/x-tex">P_{AMM}</annotation></semantics></math></span> is determined based on the latest oracle price and the concentrated liquidity model of Uniswap V3.</p>
+<ol>
+<li><p>Ping oracle</p>
+</li>
+<li><p>Dynamic liquidity - calculate liquidity based on the Uniswap function <code>getLiquidityForAmount0(uint160 sqrtPriceAX96, uint160 sqrtPriceBX96, uint256 amount0)</code></p>
+</li>
+<li><p>Inputs:</p>
+<ol>
+<li><code>amount0</code> - our total USDC collateral</li>
+<li><code>sqrtPriceAX96</code> and <code>sqrtPriceBX96</code> - lower and upper boundaries calculated based on the expected weekly price change obtained from the underlying asset implied volatility: <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>R</mi><mi>a</mi><mi>n</mi><mi>g</mi><mi>e</mi><mo>=</mo><msub><mi>P</mi><mrow><mi>o</mi><mi>r</mi><mi>a</mi><mi>c</mi><mi>l</mi><mi>e</mi></mrow></msub><mo stretchy="false">(</mo><mn>1</mn><mo>±</mo><mfrac><mrow><mi>I</mi><mi>V</mi></mrow><msqrt><mn>52</mn></msqrt></mfrac><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">Range = P_{oracle}(1\pm \frac{IV}{\sqrt{52}})</annotation></semantics></math></span></li>
+</ol>
+</li>
+</ol><p>For example, with the ETH/USDC oracle price 2000 and IV 60% the boundaries will be <code>[1833, 2166]</code>. While with the IV 80% the boundaries will be <code>[1778, 2221]</code>.</p>
+<figure><img src="/writing/pdlp/volatility-and-price-impact.png" width="846" height="525" alt="Implied volatility and price impact" loading="lazy"></figure><p>Linear dependence between implied volatility and price impact (higher IV → wider boundaries → less liquidity → higher price impact).</p>
+<h3>Stability mechanism</h3>
+<ol>
+<li><b>Scope and safety envelope</b></li>
+</ol>
+<p>To maintain system stability and healthy risk-management, we limit maximum open interest rate between long and short positions based on the total portfolio market exposure:</p>
+<div class="paper-equation"><span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>m</mi><mi>a</mi><mi>x</mi><mi>O</mi><msub><mi>I</mi><mi mathvariant="normal">Δ</mi></msub><mo>=</mo><mi>b</mi><mi>a</mi><mi>l</mi><mi>a</mi><mi>n</mi><mi>c</mi><mi>e</mi><mi>E</mi><mi>T</mi><mi>H</mi><mo>−</mo><mi>d</mi><mi>e</mi><mi>b</mi><mi>t</mi><mi>E</mi><mi>T</mi><mi>H</mi></mrow><annotation encoding="application/x-tex">maxOI_{\Delta} = balanceETH-debtETH</annotation></semantics></math></span></div><p>Open interest on one side of the book can never exceed the vault’s net long ETH.</p>
+<div class="paper-table"><table>
+<colgroup>
+<col width="121.6640625" />
+<col width="166.6640625" />
+<col width="479.671875" />
+</colgroup>
+<tr>
+<td>
+<b>Case</b>
+</td>
+<td>
+<b>Situation</b>
+</td>
+<td>
+<b>Reaction</b>
+</td>
+</tr>
+<tr>
+<td>
+Upside shock (price pumps, longs win)
+</td>
+<td>
+A single trader may fill <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>m</mi><mi>a</mi><mi>x</mi><mi>O</mi><msub><mi>I</mi><mi mathvariant="normal">Δ</mi></msub></mrow><annotation encoding="application/x-tex">maxOI_Δ</annotation></semantics></math></span> with a long, ride the move and capture 100 % of the P&L.
+</td>
+<td>
+The trader’s profit is exactly the vault’s mark-to-market gain on its own long ETH. When positions settle, the vault hands over that gain yet still holds its original USDC + the <b>Euler interest + trading fees</b> collected along the way. Net equity ≥ start. The vault’s LTV even <b>falls</b>, making liquidations less likely.
+</td>
+</tr>
+<tr>
+<td>
+Downside shock (price dumps, longs scarce, shorts arrive)
+</td>
+<td>
+Shorts post only ETH collateral to run a basis-trade strategy. No longs.
+</td>
+<td>
+The vault’s mark-to-market loss is bounded at 0.5 × price-move (–15 % for a –30 % crash). New short positions reduce <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>d</mi><mi>e</mi><mi>b</mi><mi>t</mi><mi>E</mi><mi>T</mi><mi>H</mi></mrow><annotation encoding="application/x-tex">debtETH</annotation></semantics></math></span>, pushing LTV back down. The funding-rate formula then charges those shorts a positive premium until LTV re-enters the target band, restoring balance while the vault continues to earn Euler yield.
+</td>
+</tr>
+</table></div><ol start="2">
+<li><b>Funding rate</b></li>
+</ol>
+<ul>
+<li><b>Upside scenario</b></li>
+</ul>
+<p>Price ↑ ⇒ vault’s LTV falls (debt/value shrinks).<br />If traders keep adding longs the pool must borrow still more ETH, pushing LTV back up.<br />→ Funding should rise to tilt new flow toward shorts and stabilize LTV.</p>
+<ul>
+<li><b>Downside scenario</b></li>
+</ul>
+<p>Price ↓ ⇒ LTV rises.<br />More shorts arrive with ETH collateral (basis-trade), the pool repays <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>d</mi><mi>e</mi><mi>b</mi><mi>t</mi><mi>E</mi><mi>T</mi><mi>H</mi></mrow><annotation encoding="application/x-tex">debtETH</annotation></semantics></math></span> and LTV drops.<br />→ Funding can fall (even flip negative) to favour new longs and stop LTV from undershooting.</p>
+<p>Thus funding is the vault’s feedback valve: make longs expensive when you need shorts, make shorts expensive when you need longs.</p>
+<p>As our PDLP keeps a constant net delta, the Sharpe-ratio bound from Chitra et al.</p>
+<div class="paper-equation"><span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>f</mi><mi>l</mi><mo>≥</mo><mi>γ</mi><msup><mi>σ</mi><mn>2</mn></msup><mi>R</mi></mrow><annotation encoding="application/x-tex">fl \geq \gamma \sigma^2 R</annotation></semantics></math></span></div><p>collapses to a linear rule in the forward variance <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>σ</mi><mn>2</mn></msup></mrow><annotation encoding="application/x-tex">\sigma^2</annotation></semantics></math></span>.</p>
+<p>To stay above that line—and to pull the health-factor back whenever the vault takes on too much borrow leverage—we quote a funding rate with only two moving parts:</p>
+<div class="paper-equation"><span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><msub><mi>f</mi><mi>t</mi></msub><mo>=</mo><msubsup><mi>r</mi><mi>t</mi><mrow><mi>U</mi><mi>S</mi><mi>D</mi><mi>C</mi></mrow></msubsup><mo>+</mo><mi>α</mi><mo stretchy="false">(</mo><mfrac><mrow><mi>L</mi><mi>T</mi><msub><mi>V</mi><mi>t</mi></msub></mrow><mrow><mi>L</mi><mi>T</mi><msup><mi>V</mi><mo>∗</mo></msup></mrow></mfrac><mo>−</mo><mn>1</mn><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">f_t = r_t^{USDC} + \alpha(\frac{LTV_t}{LTV^*} - 1)</annotation></semantics></math></span></div><div class="paper-table"><table>
+<colgroup>
+<col />
+<col width="334.390625" />
+<col width="248.609375" />
+</colgroup>
+<tr>
+<td>
+<b>Term</b>
+</td>
+<td>
+<b>Role</b>
+</td>
+<td>
+<b>Typical Value</b>
+</td>
+</tr>
+<tr>
+<td>
+<span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msubsup><mi>r</mi><mi>t</mi><mrow><mi>U</mi><mi>S</mi><mi>D</mi><mi>C</mi></mrow></msubsup></mrow><annotation encoding="application/x-tex">r_t^{USDC}</annotation></semantics></math></span>
+</td>
+<td>
+Base cost of capital. Must at least match the on-chain USDC borrow rate, which (via Ethena & other basis trades) closely converges to CEX funding levels.
+</td>
+<td>
+on-chain money-market rate
+</td>
+</tr>
+<tr>
+<td>
+<span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>α</mi><mo stretchy="false">(</mo><mfrac><mrow><mi>L</mi><mi>T</mi><msub><mi>V</mi><mi>t</mi></msub></mrow><mrow><mi>L</mi><mi>T</mi><msup><mi>V</mi><mo>∗</mo></msup></mrow></mfrac><mo>−</mo><mn>1</mn><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">\alpha(\frac{LTV_t}{LTV^*} - 1)</annotation></semantics></math></span>
+</td>
+<td>
+Volatility premium based on the target-LTV kicker.
+</td>
+<td>
+<span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>α</mi></mrow><annotation encoding="application/x-tex">\alpha</annotation></semantics></math></span> = 25−40%
+</td>
+</tr>
+</table></div><p>Key point: <b>traders must always receive at least the USDC money-market rate plus a volatility spread</b>; otherwise it will be not enough to incentivize traders to open a new positions on our platform.</p>
+<p>Because <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi mathvariant="normal">Δ</mi><mtext>pool</mtext></msub></mrow><annotation encoding="application/x-tex">\Delta_{\text{pool}}</annotation></semantics></math></span> is fixed, the volatility term alone already fulfills Chitra’s Sharpe condition; the LTV kicker is a purely defensive layer that throttles leverage back under the cap without active intervention.</p>
+<p>This mechanism yields a <b>self-contained, MEV-safe PDLP</b>: atomic hedging keeps <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi mathvariant="normal">Δ</mi></mrow><annotation encoding="application/x-tex">Δ</annotation></semantics></math></span> constant, utilization and LTV are steered by a two-factor funding curve, and the Sharpe condition is enforced on-chain every funding tick.</p>
+<h3>Trading fee</h3>
+<ul>
+<li><b>Flat rate </b><span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>ϕ</mi></mrow><annotation encoding="application/x-tex">\phi</annotation></semantics></math></span> = 5bp (0.05 %) charged on <b>notional</b> each time a position is <i>opened</i> or <i>closed</i>.</li>
+<li><b>Collection method</b><ul>
+<li><b>USDC collateral</b> – fee is debited in USDC and immediately added to the pool’s USDC reserves.</li>
+<li><b>Underlying asset collateral (ETH)</b> – fee is debited in ETH and added to the pool’s ETH reserves.</li>
+</ul>
+</li>
+<li><b>Accounting</b> – because the fee is swept straight into collateral, TVL and the pool’s net equity rise deterministically with volume and automatically included in the upcoming hedge update.</li>
+</ul>
+<h3>Structured Vaults</h3>
+<p>The proposed PDLP design with a built-in LP hedging was specifically constructed for the precise, atomic impermanent loss hedging of the liquidity provision on spot DEXes. This way, we can create a directional (targets underlying asset outperformance) and delta-neutral (targets USD yield) vaults that can capture spot trading fees while staying protected from impermanent loss.</p>
+<p><b><br />Directional vault</b><br />The goal is to create a synthetic portfolio that outperforms the underlying asset (BTC, ETH, etc) by providing liquidity on Uniswap V4 and dynamically hedging its impermanent loss with long perps on PDLP.</p>
+<figure><img src="/writing/pdlp/directional-vault.png" width="3837" height="1824" alt="Directional vault" loading="lazy"><figcaption>Directional vault</figcaption></figure><p>The flow:</p>
+<ol>
+<li>Accept ETH for deposits</li>
+<li>Convert 50% to USDC</li>
+<li>Add liquidity to the Uniswap V4 ETH-USDC pool</li>
+<li>For the USDC → ETH swap:<ol>
+<li>Receive USDC</li>
+<li>Calculate ETH output based on the Uniswap math.</li>
+<li>Send ETH to the user</li>
+<li>Use ETH in hedging module to adjust <b>long</b> position on PDLP.</li>
+</ol>
+</li>
+</ol>
+<ol type="a" start="5">
+<li><p>For the ETH → USDC swap:</p>
+<ol>
+<li>Receive ETH</li>
+<li>Calculate USDC output based on the Uniswap math.</li>
+<li>Send USDC to the user</li>
+<li>Use ETH in hedging module<b> </b>to adjust <b>long</b> position on PDLP.<br /></li>
+</ol>
+</li>
+</ol><p>This way, our directional vault effectively executes a tokenized spot-perp arbitrage in which we sell spot ETH while simultaneously buying long ETH perp (hedge our impermanent loss). Where our yield is the difference between the spot trading fees and execution costs.</p>
+<p><b>Delta-neutral vault</b></p>
+<p>The goal is to create a portfolio that earns trading fees independently from the market conditions by providing liquidity on Uniswap and dynamically hedging its price exposure with short perps on PDLP. Mirroring vault to the directional one by introducing which we also optimize execution costs for both directional and delta-neutral vaults.</p>
+<figure><img src="/writing/pdlp/delta-neutral-vault.png" width="3237" height="1809" alt="Delta-neutral vault" loading="lazy"><figcaption>Delta-neutral vault</figcaption></figure><p>The flow:</p>
+<ol>
+<li><p>Accept USDC for deposits</p>
+</li>
+<li><p>Convert 50% to ETH</p>
+</li>
+<li><p>Basis trade: </p>
+<ol>
+<li>Use received ETH to open a short 1x position</li>
+<li>Tokenize it as a TSP</li>
+</ol>
+</li>
+<li><p>Match tokenized 1x short perp position against USDC in the concentrated liquidity pool on Uniswap V4 (TSP-USDC)</p>
+</li>
+<li><p>For the USDC → ETH swap:</p>
+<ol>
+<li>Receive USDC</li>
+<li>Swap it for the tokenized short position</li>
+<li>Redeem tokenized short position for the underlying asset (ETH)</li>
+<li>Send ETH to the user</li>
+</ol>
+</li>
+<li><p>For the ETH → USDC swap:</p>
+<ol>
+<li>Receive ETH</li>
+<li>Use it to open a tokenized 1x short perp position</li>
+<li>Swap received tokenized short position for the USDC</li>
+<li>Send USDC to the user</li>
+</ol>
+</li>
+</ol><h3>Liquidity Orchestrator</h3>
+<p>The Orchestrator stitches the two vaults and the Uniswap V4 / CoWSwap solver mesh into a single, MEV-safe pipeline.</p>
+<figure><img src="/writing/pdlp/liquidity-orchestrator.png" width="8935" height="3970" alt="Liquidity orchestrator" loading="lazy"><figcaption>Liquidity pipeline</figcaption></figure><p>The flow:</p>
+<ol>
+<li><b>Intents</b> - users submit trades as a signed intents to the network of solvers of meta-aggregators</li>
+<li><b>Liquidity Orchestrator</b> - solvers send these intents to the Liquidity Orchestrator (LO).</li>
+<li><b>Oracle ping</b> – LO pulls the latest price and pushes it to the perp-pricing contract.</li>
+<li><b>Batching / coincidence-search</b> – intents are grouped to<ol>
+<li>check for liquidations</li>
+<li>net as much long vs short flow as possible by routing through directional and delta-neutral vaults → lower price-impact</li>
+<li>respect <code>maxOIΔ</code>, Sharpe floor, and target LTV.</li>
+<li>accrue the funding rate</li>
+</ol>
+</li>
+<li><b>Single dispatch</b> – the whole batch is executed atomically.</li>
+</ol>
+<p>Embedding the LO in the Uniswap V4 / CoWSwap solver network leverages their <b>no-arbitrage guarantee</b>: if an external CEX/DEX price drift makes an arbitrage possible, a solver routes that trade <i>through</i> our PDLP contract. The hedge auto-fires, so the pool’s payoff curve stays constant-leverage and MEV-protected.</p>
+<h3>Profitability analysis</h3>
+<p><b>PDLP</b><br />For a pool that targets constant-delta, LP’s yield constitutes of the:</p>
+<ol>
+<li>USDC interest rate from the yield-bearing collateral on Euler.</li>
+<li>Perps trading fees</li>
+</ol>
+<p>Both can be represented as a function of implied volatility with empirical values around <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mfrac><msup><mi>σ</mi><mn>2</mn></msup><mn>8</mn></mfrac></mrow><annotation encoding="application/x-tex">\frac{\sigma^2}{8}</annotation></semantics></math></span> for the USDC interest rate (higher IV indicates more demand for decentralized leverage) and around <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mfrac><msup><mi>σ</mi><mn>2</mn></msup><mn>4</mn></mfrac></mrow><annotation encoding="application/x-tex">\frac{\sigma^2}{4}</annotation></semantics></math></span> for trading fees paid for hedging.</p>
+<div class="paper-equation"><span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><msup><mi>r</mi><mrow><mi>P</mi><mi>D</mi><mi>L</mi><mi>P</mi></mrow></msup><mo>≈</mo><msup><mi>r</mi><mrow><mi>U</mi><mi>S</mi><mi>D</mi><mi>C</mi></mrow></msup><mo>+</mo><msup><mi>r</mi><mrow><mi>t</mi><mi>r</mi></mrow></msup><mo>+</mo><msup><mi>r</mi><mrow><mi>E</mi><mi>T</mi><mi>H</mi></mrow></msup><mo stretchy="false">(</mo><msup><mi>c</mi><mrow><mi>E</mi><mi>T</mi><mi>H</mi></mrow></msup><mo>−</mo><msup><mi>d</mi><mrow><mi>E</mi><mi>T</mi><mi>H</mi></mrow></msup><mo stretchy="false">)</mo><mo>≈</mo><mfrac><mn>3</mn><mn>8</mn></mfrac><msup><mi>σ</mi><mn>2</mn></msup><mo>+</mo><msup><mi>r</mi><mrow><mi>E</mi><mi>T</mi><mi>H</mi></mrow></msup><mo stretchy="false">(</mo><msup><mi>c</mi><mrow><mi>E</mi><mi>T</mi><mi>H</mi></mrow></msup><mo>−</mo><msup><mi>d</mi><mrow><mi>E</mi><mi>T</mi><mi>H</mi></mrow></msup><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">r^{PDLP} \approx r^{USDC} + r^{tr} + r^{ETH}(c^{ETH} - d^{ETH})  \approx \frac{3}{8}\sigma^2 + r^{ETH}(c^{ETH} - d^{ETH})</annotation></semantics></math></span></div><div class="paper-table"><table>
+<colgroup>
+<col width="172.5" />
+<col width="172.5" />
+<col width="172.5" />
+<col width="172.5" />
+</colgroup>
+<tr>
+<td>
+<b>IV, %</b>
+</td>
+<td>
+<b>Interest Rate, %</b>
+</td>
+<td>
+<b>Trading fee, %</b>
+</td>
+<td>
+<b>Total APY, %</b>
+</td>
+</tr>
+<tr>
+<td>
+30%
+</td>
+<td>
+3.75%
+</td>
+<td>
+7.50%
+</td>
+<td>
+7.09%
+</td>
+</tr>
+<tr>
+<td>
+40%
+</td>
+<td>
+5.00%
+</td>
+<td>
+10.00%
+</td>
+<td>
+9.20%
+</td>
+</tr>
+<tr>
+<td>
+50%
+</td>
+<td>
+6.25%
+</td>
+<td>
+12.50%
+</td>
+<td>
+11.31%
+</td>
+</tr>
+<tr>
+<td>
+60%
+</td>
+<td>
+7.50%
+</td>
+<td>
+15.00%
+</td>
+<td>
+13.43%
+</td>
+</tr>
+<tr>
+<td>
+70%
+</td>
+<td>
+8.75%
+</td>
+<td>
+17.50%
+</td>
+<td>
+15.54%
+</td>
+</tr>
+<tr>
+<td>
+80%
+</td>
+<td>
+10.00%
+</td>
+<td>
+20.00%
+</td>
+<td>
+17.65%
+</td>
+</tr>
+<tr>
+<td>
+90%
+</td>
+<td>
+11.25%
+</td>
+<td>
+22.50%
+</td>
+<td>
+19.76%
+</td>
+</tr>
+<tr>
+<td>
+100%
+</td>
+<td>
+12.50%
+</td>
+<td>
+25.00%
+</td>
+<td>
+21.88%
+</td>
+</tr>
+</table></div><p>For example, with a utilization 50%, target delta 0.25, and IV 60%, PDLP depositors can expect:</p>
+<ol>
+<li>For the -60% underlying price change (ETH/USDC from $4k → $1.6k):<ul>
+<li>PnL: <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo>−</mo><mn>60</mn><mi mathvariant="normal">%</mi><mo>∗</mo><mn>0.25</mn><mo>=</mo><mo>−</mo><mn>15</mn><mi mathvariant="normal">%</mi></mrow><annotation encoding="application/x-tex">-60% * 0.25 = -15%</annotation></semantics></math></span></li>
+<li>Fees: <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo>≈</mo><mn>13.43</mn><mi mathvariant="normal">%</mi></mrow><annotation encoding="application/x-tex">\approx 13.43%</annotation></semantics></math></span></li>
+<li>Total: <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo>≈</mo><mo>−</mo><mn>1.58</mn><mi mathvariant="normal">%</mi></mrow><annotation encoding="application/x-tex">\approx -1.58%</annotation></semantics></math></span></li>
+</ul>
+</li>
+<li>For the +60% underlying price change (ETH/USDC from $2k → $3.2k):<ul>
+<li>PnL: <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo>+</mo><mn>60</mn><mi mathvariant="normal">%</mi><mo>∗</mo><mn>0.25</mn><mo>=</mo><mo>+</mo><mn>15</mn><mi mathvariant="normal">%</mi></mrow><annotation encoding="application/x-tex">+60% *0.25 = +15%</annotation></semantics></math></span></li>
+<li>Fees: <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo>≈</mo><mn>21.38</mn><mi mathvariant="normal">%</mi></mrow><annotation encoding="application/x-tex">\approx 21.38%</annotation></semantics></math></span></li>
+<li>Total: <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo>≈</mo><mn>36.38</mn><mi mathvariant="normal">%</mi></mrow><annotation encoding="application/x-tex">\approx 36.38%</annotation></semantics></math></span></li>
+</ul>
+</li>
+</ol>
+<p>Resulting in a convex payoff obtained from the volatility harvesting strategy. Because both fee flow and the USDC lending yield quadratically scale up with IV while downside price exposure remains capped at <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>δ</mi><mo>=</mo><mn>0.25</mn></mrow><annotation encoding="application/x-tex">\delta = 0.25</annotation></semantics></math></span>, the pool behaves like a convex volatility harvester:</p>
+<ul>
+<li>in quiet markets LPs still collect the baseline USDC rate;</li>
+<li>as volatility rises, cash-flows grow quadratically (interest and fees), quickly outpacing the linear mark-to-market drag of an adverse price move;</li>
+<li>on rallies the constant long-delta turns the same fee stack into leveraged upside.</li>
+</ul>
+<p>Below is how those cash-flows translate into total vault returns across a full price cycle and correspondent expected yield based on the volatility regimes:</p>
+<figure><img src="/writing/pdlp/directional-performance.png" width="1010" height="625" alt="Directional performance" loading="lazy"><figcaption>Expected PDLP performance against USDC, %</figcaption></figure><ul>
+<li>Green - underlying asset price change</li>
+<li>Blue - worst case PDLP: every trader is on the right side of the move, so LPs surrender the full 0.25 × price drift while still collecting only the baseline vol-linked cash-flows.</li>
+<li>Red - average case: long and short flow balance 50 : 50. Half the positions lose and recycle fees to winners, so LPs pockets the interest rate and trading fees, preserving the constant pool delta.</li>
+<li>Yellow - best case: every trader was wrong; the vault keeps <b>all</b> fee income and also harvests their losses, producing the steepest convex payoff.</li>
+</ul>
+<p>The wedge illustrates the earlier point on <i><b>convex volatility harvesting with ETH beta</b></i>:</p>
+<ul>
+<li>Downside is capped at 0.25 delta and can be fully covered by the volatility-linked cash-flows at typical mid-volatility regimes.</li>
+<li>Upside stacks leveraged spot gain while collecting interest rates and trading fees which tends to increase on upside movements.</li>
+</ul>
+<p>Atomic hedging, the max-OI envelope and the funding-rate/LTV feedback loop lock these pay-offs in without relying on external keepers or off-chain inventory. Inclusion into the shared trade-flow from the solver networks (Uniswap / CoWSwap) provide us with a sustainable trading fee source of income paid for hedging (no need for the individual traders).</p>
+<p>The result is a self-rebalancing vault that offers LPs a vol-linked yield with convex ETH beta, rather than the concave profile of traditional AMMs, all while preserving on-chain Sharpe guarantees from the Chitra framework.</p>
+<p>Note: PDLP is a very flexible structure which parameters can be adjusted to control for the delta and expected performance. For example, by adding a short leg or setting <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>k</mi><mo>=</mo><mn>2</mn></mrow><annotation encoding="application/x-tex">k=2</annotation></semantics></math></span> - we can transform our PDLP into a structure that even in the worst case is just a delta-neutral strategy, while average case yielding <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>σ</mi><mn>2</mn></msup><mi mathvariant="normal">/</mi><mn>2</mn></mrow><annotation encoding="application/x-tex">\sigma^2/2</annotation></semantics></math></span> offering attractive risk-adjusted returns.</p>
+<figure><img src="/writing/pdlp/delta-neutral-performance.png" width="1010" height="625" alt="Delta-neutral performance" loading="lazy"><figcaption>Expected PDLP performance against USDC, %</figcaption></figure><p>Finally, following Chitra’s framework - delta can be calculated dynamically rather than statically for future performance optimization tailored for a different volatility regimes and market trends.</p>
+<p><b>Vaults</b></p>
+<div class="paper-table"><table>
+<colgroup>
+<col width="230" />
+<col width="230" />
+<col width="230" />
+</colgroup>
+<tr>
+<td>
+<b>Type</b>
+</td>
+<td>
+<b>Yield from</b>
+</td>
+<td>
+<b>Expenses</b>
+</td>
+</tr>
+<tr>
+<td>
+Directional
+</td>
+<td>
+Spot trading fees<br />Funding rate (on downside)
+</td>
+<td>
+Funding rate (on upside)<br />Derivatives trading fees
+</td>
+</tr>
+<tr>
+<td>
+Delta-neutral
+</td>
+<td>
+Spot trading fees <br />Funding rate (on upside)
+</td>
+<td>
+Derivatives trading fees<br />Funding rate (on downside)
+</td>
+</tr>
+</table></div><div class="paper-equation"><span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>r</mi><mo>=</mo><msup><mi>r</mi><mi>S</mi></msup><mo>−</mo><msup><mi>r</mi><mi>H</mi></msup><mo>±</mo><mi>f</mi></mrow><annotation encoding="application/x-tex">r = r^{S} - r^H \pm f</annotation></semantics></math></span></div><p>Where <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>r</mi><mi>S</mi></msup></mrow><annotation encoding="application/x-tex">r^S</annotation></semantics></math></span> is spot trading fees, <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>r</mi><mi>H</mi></msup></mrow><annotation encoding="application/x-tex">r^H</annotation></semantics></math></span> is hedging execution cost, and <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>f</mi></mrow><annotation encoding="application/x-tex">f</annotation></semantics></math></span> is the funding rate.</p>
+<p>The total expected spot trading fees <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>r</mi><mi>S</mi></msup></mrow><annotation encoding="application/x-tex">r^S</annotation></semantics></math></span> is around <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mfrac><msup><mi>σ</mi><mn>2</mn></msup><mn>2</mn></mfrac></mrow><annotation encoding="application/x-tex">\frac{\sigma^2}{2}</annotation></semantics></math></span> from which we pay half of the fees for the PDLP hedging execution and also funding rate for position preserving.</p>
+<div class="paper-equation"><span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>r</mi><mo>=</mo><mfrac><msup><mi>σ</mi><mn>2</mn></msup><mn>2</mn></mfrac><mo>−</mo><mfrac><msup><mi>σ</mi><mn>2</mn></msup><mn>4</mn></mfrac><mo>−</mo><mo stretchy="false">(</mo><mfrac><msup><mi>σ</mi><mn>2</mn></msup><mn>8</mn></mfrac><mo>+</mo><mi>α</mi><mo stretchy="false">(</mo><mfrac><mrow><mi>L</mi><mi>T</mi><msup><mi>V</mi><mi>t</mi></msup></mrow><mrow><mi>L</mi><mi>T</mi><msup><mi>V</mi><mo>∗</mo></msup></mrow></mfrac><mo>−</mo><mn>1</mn><mo stretchy="false">)</mo><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">r = \frac{\sigma^2}{2} - \frac{\sigma^2}{4} - (\frac{\sigma^2}{8}+\alpha  (\frac{LTV^t}{LTV^*}-1))</annotation></semantics></math></span></div><p>The expected APY for different market regimes varies from <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>σ</mi><mn>2</mn></msup><mi mathvariant="normal">/</mi><mn>8</mn></mrow><annotation encoding="application/x-tex">\sigma^2/8</annotation></semantics></math></span> to <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>σ</mi><mn>2</mn></msup><mi mathvariant="normal">/</mi><mn>4</mn></mrow><annotation encoding="application/x-tex">\sigma^2/4</annotation></semantics></math></span>.<br />For example, with the IV at 80%, LPs can expect the following APY:</p>
+<div class="paper-table"><table>
+<tr>
+<td>
+<b>Market regime</b>
+</td>
+<td>
+Directional
+</td>
+<td>
+Delta-neutral
+</td>
+</tr>
+<tr>
+<td>
+Bull market
+</td>
+<td>
+8%
+</td>
+<td>
+16%
+</td>
+</tr>
+<tr>
+<td>
+Bear market
+</td>
+<td>
+16%
+</td>
+<td>
+8%
+</td>
+</tr>
+</table></div><p>On average, 12% APY for directional and delta-neutral vaults for IV = 80% market regime.</p>
+<h2>Conclusion</h2>
+<p>Lumis turns the perpetual-demand-lending idea into a <b>self-hedging, solver-native liquidity layer </b>in which:</p>
+<ul>
+<li>a looped-short on Euler fixes the pool’s <b>net delta</b> (Δ ≈ 0 or 0.25, set by the single knob <i>k</i>);</li>
+<li>a two-factor funding curve - <i>USDC floor + LTV-kicker</i> - pays the gamma bill <b>and</b> drags leverage back inside the risk envelope;</li>
+<li>Yield from trading fees and interest rate scale linearly with implied volatility <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>σ</mi><mn>2</mn></msup></mrow><annotation encoding="application/x-tex">\sigma^2</annotation></semantics></math></span>, giving LPs a payoff that is <b>convex to volatility and beta-positive to the underlying asset (ETH).</b></li>
+</ul>
+<p>Directional and delta-neutral vaults reverse which side of the funding leg they monetize, giving LPs a clear menu of risk flavours that both average to c. 12 % APY at IV = 80 %.</p>
+<h2>Future Work</h2>
+<ol>
+<li>Adaptive <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi mathvariant="normal">Δ</mi></mrow><annotation encoding="application/x-tex">\Delta</annotation></semantics></math></span> / dynamic <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>γ</mi></mrow><annotation encoding="application/x-tex">\gamma</annotation></semantics></math></span><br /><br />We used fixed <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>k</mi></mrow><annotation encoding="application/x-tex">k</annotation></semantics></math></span> (hence delta) for simplicity. In reality Sharpe-optimal <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>γ</mi></mrow><annotation encoding="application/x-tex">γ</annotation></semantics></math></span> drifts with <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>σ</mi></mrow><annotation encoding="application/x-tex">σ</annotation></semantics></math></span>, funding basis and pool utilization <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>u</mi></mrow><annotation encoding="application/x-tex">u</annotation></semantics></math></span>.<br /><br />For this we need adaptive controllers that solve for <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>γ</mi><mo>∗</mo></mrow><annotation encoding="application/x-tex">γ*</annotation></semantics></math></span> each epoch and translate it into a new <i><span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>k</mi></mrow><annotation encoding="application/x-tex">k</annotation></semantics></math></span></i> without large rebalance costs. This controller will reinforce the Chitra inequality with real-time estimates and let the contract solve for the <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>γ</mi></mrow><annotation encoding="application/x-tex">γ</annotation></semantics></math></span> that maximizes expected Sharpe each funding tick. Requires on-chain optimization that is both gas-cheap and MEV-safe.<br /></li>
+<li>Multi-asset extension<br /><br />A basket (e.g., ETH, wBTC, etc) dilutes idiosyncratic risk and broadens perp flow, but <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi mathvariant="normal">Σ</mi><mrow><mo>−</mo><mn>1</mn></mrow></msup><mi>l</mi></mrow><annotation encoding="application/x-tex">\Sigma^{-1}l</annotation></semantics></math></span> in Chitra’s hedge becomes full-rank.<br /><br />It will require to generalize the Euler loop to and <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>n</mi></mrow><annotation encoding="application/x-tex">n</annotation></semantics></math></span>-vector hedge that uses a covariance matrix. Possible area of research is also a cross-asset funding curves that compensate for covariance, not just variance.<br /></li>
+<li>Atomic derivatives<br /><br />By synchronizing spot and derivatives layers via liquidity orchestrator, we can design a custom derivatives that dynamically adjust its price exposure following the pre-specified rules.</li>
+</ol>
